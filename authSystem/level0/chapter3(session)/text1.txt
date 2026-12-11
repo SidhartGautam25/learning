@@ -1,0 +1,310 @@
+=> i chapter 2 we built a working login system where user submit their username 
+   and password and then server verifies the password against the salted hash.
+
+=> now when user click a diffrent link or button let say about his orders
+   /orders , server will get this request , but now server has no idea 
+   about who is making it 
+
+=> this is because the login request is gone now as HTTP is stateless 
+   and so each request arrives on its own with no memory of what happen
+   before . ( now why http is stateless is a interesting question and we 
+   will discuss it later sometime )
+
+=> And so we have a very fundamental problem here -> 
+   After a user authenticates, how does the server remember who they are on 
+   subsequent requests?
+
+=> One thing we can think is that why not send username and password everytime
+   with every request and so each request will have info who is making it 
+      -> But this is not a good idea due to many reasons 
+      1. It exposes the password far more often.
+      2. It forces the client to store the password in memory or on disk.
+      3. It makes every request a login attempt, which is slow and hard to rate limit.
+      4. It prevents the server from maintaining any state about the user's activity.
+      5. It makes logout meaningless.
+
+      6. password is long lived , and so if a password is compromised , the 
+         only way to revoke is to change the password , which affects all 
+         the devices and sessions . And so from here we get the idea that 
+         we need something which is short lived and does not need good 
+         computation to verify the user ( hashing is very slow and so our 
+         that something does not have to go through this phase  )
+
+=> We need a way to maintain the authenticated identity across many requests.
+   And so our engineering requirement is very clear now :
+
+   after login , the server must issue a short lived , revocable identifier
+   that represents the authenticated session . 
+   The client presents this identifier on subsquent reqeuest and server 
+   validates it and resolves the identity without re verifying the password .
+
+This required identifier is our session id ( Hero of this chapter )
+
+And so the overall design is going to be like this ->
+
+Login succeeds
+       ↓
+Server needs to remember the user
+       ↓
+Session ID issued
+       ↓
+Client presents session ID on each request
+       ↓
+Server looks up session
+       ↓
+Identity resolved
+       ↓
+Next problem: how does the client carry the session ID?
+       ↓
+Cookies (next chapter)
+
+
+
+And now the core concept -> Session
+
+A session is a server-side record of an authenticated interaction between a
+client and the server. It represents the fact that a user has authenticated 
+and is currently considered logged in.
+
+A session typically contains:
+
+1.  Session ID — a unique, unpredictable identifier.
+2.  Subject — the authenticated user's ID.
+3.  Creation time — when the session was created.
+4.  Last activity time — for idle timeout.
+5.  Expiration time — absolute timeout.
+6.  Authentication method — password, MFA, passkey, etc.
+7.  Assurance level — how strongly the user was authenticated.
+8.  Device information — user agent, IP, fingerprint (optional).
+9.  Tenant or organization — for multi-tenant systems.
+10. Additional context — roles, scopes, or flags (optional).
+
+The session is stored on the server, not on the client. 
+The client only holds the session ID.
+
+----> Session ID <-----
+
+The session ID is the key that unlocks the session record.
+
+Properties of a secure session ID:
+   1. Random — generated from a cryptographically secure random source.
+   2. Unpredictable — high entropy, typically 128 bits or more.
+   3. Opaque — contains no meaningful data; it is just a reference.
+   4. Unique — no collisions.
+   5. Short-lived — expires.
+   6. Revocable — can be invalidated server-side.
+
+=> A session ID is not a user ID. It is not a token that carries claims. 
+   It is a reference to server-side state. This distinction is critical and 
+   will reappear when we discuss JWTs.
+
+=> Example of a session id is -> dGhpcyBpcyBub3QgYSByZWFsIHNlc3Npb24gaWQ...
+
+Now session can be bot -> server side sessions or client side sessions
+
+      ------------->  Server Side Session  <-----------
+
+=>  The session record lives on the server. The client holds only the 
+    session ID.
+
+Architecture is this -> 
+
+
+Client                        Server
+  |                              |
+  | session_id = abc123          |
+  |----------------------------->|
+  |                              | lookup session abc123
+  |                              | found: user = alice
+  |                              | session valid until 14:00
+  |                              | idle timeout: 30 min
+  |<-----------------------------|
+  | response                     |
+
+
+==> This is a classic model and it has several advantages 
+       -> 1. The server controls the session lifecycle.
+       -> 2. Revocation is immediate: delete the session record.
+       -> 3. Session data can be updated without changing the session ID.
+       -> 4. The session ID itself carries no sensitive information.
+       -> 5. The session can be invalidated on logout, password change, 
+             or suspicious activity.
+==> This design also has disadvantages 
+       -> 1. The server must store session state.
+       -> 2. Scaling requires shared session storage.
+       -> 3. Every request requires a session lookup, which can be a 
+             bottleneck.
+       -> 4. Distributed systems need a shared session store or sticky 
+             sessions.
+
+Now we also have client side session , in this we store the session data on 
+the client, cryptographically signed by the server. 
+
+In a client side session 
+
+1. The server does not store session state.
+2. The session data is sent with every request.
+3. The server verifies a signature to ensure the data was not tampered with.
+4. Revocation is difficult because the server has no record of active 
+   sessions.
+
+This is the design JWT follows and we will see this design in later chapter 
+we will only focus on server side session in this chapter 
+
+     ------>  Session Lifecyclw  <------
+
+-----------------------------------------
+A Session goes through several phases 
+
+Creation
+   ↓
+Active use
+   ↓
+Idle timeout or absolute timeout
+   ↓
+Expiration
+   ↓
+Invalidation / cleanup
+
+------------------------------------------
+
+Or if the user logs out 
+
+-----------------------------------------
+
+Creation
+   ↓
+Active use
+   ↓
+Logout
+   ↓
+Invalidation
+
+------------------------------------------
+
+Lets understand each phase 
+
+------> Creation <-------
+
+After successful authentication, the server:
+
+1. Generates a random session ID.
+2. Creates a session record with the user's identity and metadata.
+3. Stores the session record in a session store (memory, database, Redis).
+4. Sends the session ID to the client.
+
+
+-------> Active Use  <--------
+
+On each subsequent request, the client sends the session ID. The server:
+
+1. Looks up the session by ID.
+2. Checks that the session is not expired.
+3. Checks that the session is not revoked.
+4. Optionally checks additional context (IP, user agent).
+5. Updates the last activity time.
+6. Resolves the identity.
+7. Processes the request.
+8. Idle timeout
+
+
+----------> Idle Timeout <---------
+
+
+=> If the session is not used for a configured period, it expires.
+=> This limits the window for session hijacking.
+=> A typical idle timeout is 15–30 minutes for sensitive applications, 
+   longer for less sensitive ones.
+
+---------> Absolute timeout <-------
+
+=> Even if the session is actively used, it expires after a maximum lifetime. 
+=> This ensures that a session cannot live forever, even if the user is active. 
+=> A typical absolute timeout is 8–24 hours, or 7–30 days for "remember me" 
+   sessions.
+
+---------> Expiration <--------------
+
+When a session expires, it is treated as invalid. 
+The client must re-authenticate.
+
+There are two types of expiration:
+    1. Idle Timeout ( inactivity timeout )
+           -> The session expires if it is not used for a certain period. 
+              This protects against abandoned sessions on shared computers.
+    2. Absolute Timeout ( maximum timeout )
+           -> The session expires after a fixed period regardless of activity. 
+              This limits the total window of exposure.
+    
+    The effective expiration is the earlier of the two.
+
+    ----------------------------------------------------
+
+    Session created at 10:00
+Idle timeout: 30 minutes
+Absolute timeout: 8 hours
+
+If user is active:
+  Session expires at 18:00 (absolute)
+
+If user is idle from 10:00:
+  Session expires at 10:30 (idle)
+
+  -------------------------------------------------------
+
+
+
+--------->  Invalidation  <--------------
+
+Sessions can be invalidated explicitly:
+
+1. Logout
+      -> two types -> client side logout 
+                   -> server side logout
+2. Password change
+3. MFA change
+4. Suspicious activity detected
+
+--------> Admin action <---------
+
+User requests "log out everywhere"
+
+---------->  Cleanup  <----------
+
+1. Expired sessions should be deleted from the session store to prevent 
+   unbounded growth. This is usually done by a background job or by lazy 
+   deletion on access.
+
+
+----------------------------------
+
+==> What sessions do NOT solve
+
+1. They do not prevent session hijacking if the session ID is stolen.
+2. They do not prevent CSRF.
+3. They do not prevent XSS from stealing session IDs if cookies are not HttpOnly.
+4. They do not authenticate the user beyond the initial login.
+5. They do not provide authorization.
+6. They do not scale trivially across distributed systems.
+7. They do not work well for stateless APIs without shared storage.
+8. They do not replace secure transport.
+
+
+==> Who creates, validates, stores, and trusts?
+
+Creates: The server, after successful authentication.
+Stores: The server, in a session store (memory, database, Redis).
+Sends to client: The server, typically via a cookie (next chapter).
+Presents: The client, on each request.
+Validates: The server, by looking up the session ID.
+Trusts: The application trusts the server's session validation. 
+        Other services do not automatically trust it; they need their own 
+        mechanism.
+Expires: According to idle and absolute timeouts.
+Revoked: By deleting the session record.
+Stolen: If the session ID is stolen, the attacker can impersonate the user 
+        until the session expires or is revoked.
+
+
+
+

@@ -1,0 +1,142 @@
+==> Internal flow
+
+-------------------------------------------------------------
+
+User
+  |
+  | POST /login { username, password }
+  v
+Server
+  |
+  | 1. Verify password (Chapter 2)
+  | 2. Generate session ID (crypto random)
+  | 3. Create session record:
+  |    {
+  |      sessionId: "abc123...",
+  |      userId: "user_42",
+  |      createdAt: 1699999999,
+  |      lastActivity: 1699999999,
+  |      expiresAt: 1700003599,
+  |      authMethod: "password",
+  |      userAgent: "...",
+  |      ip: "..."
+  |    }
+  | 4. Store in session store
+  v
+Session Store
+  |
+  | Confirmation
+  v
+Server
+  |
+  | 5. Set session ID on client (cookie, next chapter)
+  v
+Client
+
+------------------------------------------------------------
+
+
+Lets understand this workflow 
+
+==> Verify Password 
+         -> We use the password verification from Chapter 2. 
+            If it fails, no session is created.
+
+==> Generate Session ID
+         -> Use a cryptographically secure random source. 
+            At least 128 bits of entropy. Do not use sequential IDs, 
+            timestamps, or predictable values.
+
+==> Create Session record
+         -> The record contains the user's identity and metadata. 
+            The exact fields depend on the application, but the user ID and 
+            expiration are essential.
+
+==> Store in session store 
+         -> The session store can be:
+               1. In-memory (single server, not scalable).
+               2. Database (persistent, slower).
+               3. Redis or similar (fast, scalable, supports expiration).
+
+==> Set session ID on client
+         -> The server sends the session ID to the client. 
+            In web applications, this is usually done with a Set-Cookie 
+            header (next chapter). 
+            The client stores it and sends it back on subsequent requests.
+
+
+------------------------------------------------------------------------
+
+----------------> Authenticated Request Workflow <----------------------
+
+Client
+  |
+  | GET /orders
+  | session_id = abc123
+  v
+Server
+  |
+  | 1. Extract session ID from request
+  | 2. Look up session in session store
+  | 3. Check:
+  |    - Session exists?
+  |    - Not expired (idle + absolute)?
+  |    - Not revoked?
+  |    - Optional: IP/user-agent matches?
+  | 4. Update lastActivity
+  | 5. Resolve userId
+  | 6. Process request
+  v
+Application
+  |
+  | 7. Authorization check (later chapters)
+  | 8. Fetch data
+  v
+Server
+  |
+  | 9. Return response
+  v
+Client
+
+--------------------------------------------------------------------
+
+==> Extract Session ID 
+      -> The server reads the session ID from the request. 
+         In web applications, this usually comes from a cookie. 
+         In APIs, it might come from a header like 
+         Authorization: Bearer <session_id>.
+
+==> Lookup Session 
+      -> The server queries the session store by session ID. 
+         If the session does not exist, the request is unauthenticated.
+
+==> Check Validity
+      -> The server checks 
+            1. Is the session expired by idle timeout?
+            2. Is the session expired by absolute timeout?
+            3. Has the session been revoked?
+            4. Optionally, does the request context match the session 
+               context (IP, user agent)?
+            5. If any check fails, the session is invalid. 
+               The server should treat the request as unauthenticated.
+
+
+==> Update last activity. 
+        --> If the session is valid, update the last activity timestamp. 
+            This resets the idle timeout.
+
+==> Resolve user ID. 
+        --> The session record contains the user ID. 
+            The server uses this to identify the user. 
+            The client never supplies the user ID directly.
+
+==> Process request. 
+        --> The application handles the request with the authenticated 
+            identity.
+
+==> Authorization check. 
+        --> The application decides whether the user is allowed to perform 
+            the action. This is a separate concern from authentication.
+
+==> Return response. 
+        --> The server returns the requested data or an error.
