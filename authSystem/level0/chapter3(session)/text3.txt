@@ -1,0 +1,230 @@
+==> What sessions protect against
+        1. Re-sending passwords on every request.
+        2. Unlimited session lifetime (via expiration).
+        3. Inability to revoke access (via server-side deletion).
+        4. Some classes of replay if the session ID is bound to context.
+        5. Password exposure on every request.
+
+--------------------------------------------------------------------
+==> What sessions do NOT protect against
+        1. Session hijacking if the session ID is stolen.
+        2. CSRF if the session ID is sent automatically by the browser 
+           (cookies).
+        3. XSS if the session ID is accessible to JavaScript (non-HttpOnly 
+           cookies).
+        4. Session fixation if the session ID is not rotated after login.
+        5. Brute force of the session ID if it is not random enough.
+        6. Insider threats with access to the session store.
+        7. Session store compromise.
+        8. Network eavesdropping if HTTPS is not used.
+        9. Client-side malware that steals the session ID.
+
+---------------------------------------------------------------------
+
+==> Assumptions
+
+1. The session ID remains secret between the client and server.
+2. The session ID is transmitted over a secure channel (HTTPS).
+3. The session store is trusted and protected.
+4. The session ID is random and unpredictable.
+5. The session ID is rotated after authentication (to prevent fixation).
+6. The session ID is not exposed to JavaScript (HttpOnly, next chapter).
+7. The session ID is not leaked in URLs, logs, or referrers.
+8. The server correctly validates expiration and revocation.
+9. The session store is not compromised.
+
+----------------------------------------------------------------------
+======================================================================
+
+----------------------------------------------------------------------
+
+=======>  Attacks and Failure Modes  <================================
+
+==> Session hijacking
+
+-> Preconditions: The attacker obtains a valid session ID.
+
+-> Attacker capability: Network interception, XSS, malware, 
+                        physical access, or session ID leakage.
+
+==> Attacks flow
+--------------------------------------------------------------------
+Victim logs in
+  |
+  | Server issues session_id = abc123
+  v
+Attacker obtains abc123
+  |
+  | (via XSS, network sniffing, stolen cookie, etc.)
+  v
+Attacker sends request with session_id = abc123
+  |
+  | Server looks up session
+  | Found: user = victim
+  v
+Attacker impersonates victim
+
+------------------------------------------------------------------------
+
+Why the system accepts the attack: The session ID is valid. 
+        The server has no way to distinguish the attacker from the 
+        legitimate user based on the session ID alone.
+
+Impact: Full account takeover for the duration of the session.
+
+Defense:
+
+1. HTTPS to prevent network interception.
+2. HttpOnly cookies to prevent XSS theft.
+3. Secure cookies to prevent transmission over HTTP.
+4. SameSite cookies to limit cross-site sending.
+5. Short idle timeout to limit the window.
+6. Bind session to context (IP, user agent) — with care, as this can cause false positives.
+7. Rotate session ID after login and privilege changes.
+8. Detect anomalous session usage.
+9. Revoke sessions on logout and password change.
+
+Residual risk: If the attacker obtains the session ID through malware or a 
+               compromised device, defense is limited. Short expiration and 
+               revocation reduce the window.
+
+-----------------------------------------------------------------------------
+
+====> Session fixation
+
+-> Preconditions: The attacker can set or predict the victim's session ID
+                  before login.
+
+-> Attacker capability: Ability to send the victim a link with a fixed 
+                        session ID, or to set a cookie via a subdomain or XSS.
+
+
+==> Attack Flow 
+
+--------------------------------------------------------------------
+
+Attacker
+  |
+  | Obtains a valid session ID (e.g., by visiting the site)
+  | session_id = attacker_session
+  v
+Attacker tricks victim into using that session ID
+  |
+  | (via URL parameter, cookie injection, etc.)
+  v
+Victim logs in with session_id = attacker_session
+  |
+  | Server does NOT rotate session ID
+  v
+Attacker now knows the session ID for the victim's authenticated session
+  |
+  | Attacker sends request with session_id = attacker_session
+  v
+Server sees authenticated session
+  |
+  | Attacker impersonates victim
+
+  ------------------------------------------------------------
+
+
+Why the system accepts the attack: The server did not rotate the session ID 
+        after login. The session ID known to the attacker became the 
+        authenticated session ID.
+
+Impact: Account takeover.
+
+Defense:
+
+1. Always rotate the session ID after successful login. This is the primary 
+            defense.
+2. Rotate the session ID after privilege changes (e.g., entering admin mode).
+3. Do not accept session IDs from URL parameters.
+4. Use HttpOnly cookies to prevent JavaScript from setting session IDs.
+5. Use __Host- cookie prefix to prevent subdomain cookie injection
+
+Residual risk: If rotation is not implemented, fixation remains possible. 
+           Some frameworks handle this automatically; others do not.
+
+-----------------------------------------------------------------------
+
+===> Session replay
+
+-> Preconditions: The attacker captures a valid session ID.
+-> Attacker capability: Network interception, log access, or stolen cookie.
+
+Attack Flow 
+
+-------------------------------------------------------------------
+
+Victim sends request with session_id = abc123
+  |
+  | Attacker captures the request
+  v
+Attacker replays the request with session_id = abc123
+  |
+  | Server processes it as the victim
+  v
+Action performed as victim
+
+--------------------------------------------------------------------
+
+-> Why the system accepts the attack: The session ID is valid. 
+    The server cannot tell that the request is a replay.
+
+-> Impact: Unauthorized actions, data exposure.
+
+Defense:
+
+1. HTTPS to prevent capture.
+2. Short session lifetime.
+3. Bind session to context.
+4. Use CSRF tokens for state-changing requests.
+5. Detect duplicate requests where appropriate.
+
+Residual risk: If the attacker has the session ID, replay is possible until 
+               expiration or revocation
+
+----------------------------------------------------------------------
+
+==> Session store compromise
+
+Preconditions: The attacker gains access to the session store.
+
+Attacker capability: Database read access, Redis access, or memory dump.
+
+==> Attack Flow
+
+----------------------------------------------------------
+
+Attacker
+  |
+  | Gains access to session store
+  v
+Session Store
+  |
+  | Returns all session records
+  v
+Attacker
+  |
+  | Uses valid session IDs
+  v
+Impersonates any user
+
+------------------------------------------------------------
+
+-> Why the system accepts the attack: The session store contains valid session 
+   IDs. The server trusts them.
+
+-> Impact: Mass account takeover.
+
+Defense:
+
+1. Protect the session store with network isolation, authentication, and 
+   encryption.
+2. Use short session lifetimes.
+3. Rotate session IDs.
+4. Monitor for unusual access.
+5. Store minimal data in sessions.
+6. Consider encryption of session data at rest.
+7. Residual risk: If the session store is compromised, the attacker has 
+   significant power. Defense in depth is essential.

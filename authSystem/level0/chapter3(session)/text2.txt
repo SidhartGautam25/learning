@@ -140,3 +140,51 @@ Client
 
 ==> Return response. 
         --> The server returns the requested data or an error.
+
+-----------------------------------------------------------------
+=========> LOGOUT WORKFLOW <=====================================
+
+Client
+  |
+  | POST /logout
+  | session_id = abc123
+  v
+Server
+  |
+  | 1. Extract session ID
+  | 2. Delete session from session store
+  | 3. Clear session ID on client (cookie deletion)
+  v
+Session Store
+  |
+  | Session deleted
+  v
+Server
+  |
+  | 200 OK
+  v
+Client
+
+------------------------------------------------------------
+
+==========>  Expiration and cleanup  <======================
+
+Background job / lazy deletion
+  |
+  | Scan session store for expired sessions
+  v
+Session Store
+  |
+  | Delete expired sessions
+  v
+Done
+
+--------------------------------------------------------------
+
+==> Expired sessions should be removed to prevent unbounded growth. 
+    This can be done:
+
+            => By a background job that runs periodically.
+            => Lazily, when a session is accessed and found to be expired.
+            => By the session store itself, if it supports TTL (e.g., Redis).
+

@@ -1,0 +1,174 @@
+===========> PRACTICAL <================================================
+
+==> In-memory session store
+
+--------------------------------------------------------------
+
+import crypto from 'crypto';
+
+// In-memory session store — NOT for production
+const sessions = new Map();
+
+const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const SESSION_ABSOLUTE_TIMEOUT_MS = 8 * 60 * 60 * 1000; // 8 hours
+
+function generateSessionId() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function createSession(userId, metadata = {}) {
+  const sessionId = generateSessionId();
+  const now = Date.now();
+
+  const session = {
+    sessionId,
+    userId,
+    createdAt: now,
+    lastActivity: now,
+    expiresAt: now + SESSION_ABSOLUTE_TIMEOUT_MS,
+    authMethod: metadata.authMethod || 'password',
+    userAgent: metadata.userAgent,
+    ip: metadata.ip,
+  };
+
+  sessions.set(sessionId, session);
+
+  return sessionId;
+}
+
+function getSession(sessionId) {
+  const session = sessions.get(sessionId);
+  if (!session) return null;
+
+  const now = Date.now();
+
+  // Check absolute expiration
+  if (now >= session.expiresAt) {
+    sessions.delete(sessionId);
+    return null;
+  }
+
+  // Check idle expiration
+  if (now - session.lastActivity >= SESSION_IDLE_TIMEOUT_MS) {
+    sessions.delete(sessionId);
+    return null;
+  }
+
+  // Update last activity
+  session.lastActivity = now;
+
+  return session;
+}
+
+function revokeSession(sessionId) {
+  sessions.delete(sessionId);
+}
+
+function revokeAllUserSessions(userId) {
+  for (const [sessionId, session] of sessions) {
+    if (session.userId === userId) {
+      sessions.delete(sessionId);
+    }
+  }
+}
+
+-------------------------------------------------------------------
+
+===> Login and logout routes 
+
+-----------------------------------------------------------------
+
+app.post('/login', async (req, res) => {
+  const { username, password } = req.body;
+
+  // Verify password (Chapter 2)
+  const user = await verifyCredentials(username, password);
+  if (!user) {
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
+
+  // Create session
+  const sessionId = createSession(user.id, {
+    authMethod: 'password',
+    userAgent: req.headers['user-agent'],
+    ip: req.ip,
+  });
+
+  // Set session ID on client
+  // In a real app, this would be a cookie (next chapter)
+  res.setHeader('X-Session-Id', sessionId);
+
+  res.json({ ok: true });
+});
+
+app.post('/logout', (req, res) => {
+  const sessionId = req.headers['x-session-id'];
+  if (sessionId) {
+    revokeSession(sessionId);
+  }
+  res.json({ ok: true });
+});
+
+app.get('/orders', (req, res) => {
+  const sessionId = req.headers['x-session-id'];
+  const session = getSession(sessionId);
+
+  if (!session) {
+    return res.status(401).json({ error: 'Not authenticated' });
+  }
+
+  // Identity comes from the session, not from the client
+  const userId = session.userId;
+
+  // Fetch orders for this user
+  const orders = db.orders.find({ userId });
+
+  res.json(orders);
+});
+
+--------------------------------------------------------------------
+
+====> Session rotation after login
+
+-------------------------------------------------------------------
+
+app.post('/login', async (req, res) => {
+  const { username, password } = req.body;
+
+  const user = await verifyCredentials(username, password);
+  if (!user) {
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
+
+  // If a session already exists (e.g., pre-login session), revoke it
+  const existingSessionId = req.headers['x-session-id'];
+  if (existingSessionId) {
+    revokeSession(existingSessionId);
+  }
+
+  // Create a new session with a new ID
+  const sessionId = createSession(user.id, {
+    authMethod: 'password',
+    userAgent: req.headers['user-agent'],
+    ip: req.ip,
+  });
+
+  res.setHeader('X-Session-Id', sessionId);
+  res.json({ ok: true });
+});
+
+--------------------------------------------------------------------
+
+====================================================================
+=========> Common Misconception <===================================
+
+
+-> “Sessions are stateful, so they don’t scale.”
+        -> Sessions are stateful, but the state can be stored in a shared, 
+           scalable store like Redis. Scaling sessions is a solved problem, 
+           though it adds infrastructure.
+
+-> “Sessions are obsolete because of JWTs.”
+        -> No. Sessions remain the best choice for many applications, 
+           especially those with a browser frontend and a single backend. 
+           JWTs solve different problems and introduce their own issues.
